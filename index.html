@@ -65,6 +65,9 @@
     .asset-name { font-size: 14px; font-weight: 680; }
     .asset-meta { display: block; margin-top: 5px; color: var(--muted); font-size: 12px; }
     .amount-wrap { position: relative; }
+    .split-amounts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .split-field { display: grid; gap: 5px; }
+    .split-label { color: var(--muted); font-size: 12px; }
     .currency { position: absolute; top: 50%; left: 12px; color: var(--muted); font-size: 13px; transform: translateY(-50%); }
     .amount { width: 100%; min-height: 42px; padding: 9px 11px 9px 28px; border: 1px solid #dfe5df; border-radius: 9px; outline: none; color: var(--ink); background: #fbfcfa; font-variant-numeric: tabular-nums; }
     .amount[readonly] { border-color: transparent; color: var(--ink); background: #f5f7f3; cursor: default; }
@@ -118,6 +121,7 @@
       .asset-identity { grid-column: 1 / -1; }
       .allocation { grid-column: 1 / -1; }
       .amount-wrap { grid-column: 1 / -1; }
+      .split-amounts { grid-column: 1 / -1; }
       .allocation-line { font-size: 12px; }
     }
     @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; } }
@@ -185,8 +189,8 @@
 
   <script>
     const assets = [
-      { id: "sp500", name: "标普500 ETF", target: 40, group: "权益类资产", categoryTarget: 85 },
-      { id: "nasdaq100", name: "纳斯达克100 ETF", target: 15, group: "权益类资产", categoryTarget: 85 },
+      { id: "sp500", name: "标普500 ETF", target: 40, group: "权益类资产", categoryTarget: 85, split: { onExchange: "场内", offExchange: "场外" } },
+      { id: "nasdaq100", name: "纳斯达克100 ETF", target: 15, group: "权益类资产", categoryTarget: 85, split: { onExchange: "场内", offExchange: "场外" } },
       { id: "free-cash-flow", name: "中证自由现金流 ETF（南方基金）", target: 10, group: "权益类资产", categoryTarget: 85 },
       { id: "dax", name: "德国 DAX ETF", target: 10, group: "权益类资产", categoryTarget: 85 },
       { id: "hang-seng-dividend", name: "恒生红利 ETF", target: 10, group: "权益类资产", categoryTarget: 85 },
@@ -236,6 +240,16 @@
       return `¥${formatter.format(value)}`;
     }
 
+    function getSplitInputId(assetId, market) {
+      return `${assetId}-${market}`;
+    }
+
+    function getAssetAmount(asset, amounts) {
+      if (!asset.split) return amounts[asset.id] || 0;
+      return (amounts[getSplitInputId(asset.id, "onExchange")] || 0)
+        + (amounts[getSplitInputId(asset.id, "offExchange")] || 0);
+    }
+
     function readSavedAmounts() {
       try {
         const saved = JSON.parse(localStorage.getItem(storageKey) || "{}");
@@ -272,7 +286,9 @@
           throw new Error("JSON 顶层必须是资产金额对象。");
         }
 
-        const knownIds = new Set(assets.map((asset) => asset.id));
+        const knownIds = new Set(assets.flatMap((asset) => asset.split
+          ? [asset.id, getSplitInputId(asset.id, "onExchange"), getSplitInputId(asset.id, "offExchange")]
+          : [asset.id]));
         const importedIds = Object.keys(imported).filter((id) => knownIds.has(id));
         if (importedIds.length === 0) {
           throw new Error("文件中没有可识别的资产金额。");
@@ -280,22 +296,47 @@
 
         const validated = {};
         for (const asset of assets) {
-          const value = imported[asset.id];
-          if (value === undefined || (typeof value === "string" && value.trim() === "")) {
-            validated[asset.id] = "";
-            continue;
+          if (asset.split) {
+            const onExchangeId = getSplitInputId(asset.id, "onExchange");
+            const offExchangeId = getSplitInputId(asset.id, "offExchange");
+            const hasSplitValues = imported[onExchangeId] !== undefined || imported[offExchangeId] !== undefined;
+            const values = hasSplitValues
+              ? [[onExchangeId, asset.split.onExchange], [offExchangeId, asset.split.offExchange]]
+              : [[onExchangeId, asset.split.onExchange], [offExchangeId, asset.split.offExchange]];
+
+            for (const [inputId, marketName] of values) {
+              let value = hasSplitValues ? imported[inputId] : (inputId === onExchangeId ? imported[asset.id] : undefined);
+              if (value === undefined || (typeof value === "string" && value.trim() === "")) {
+                validated[inputId] = "";
+                continue;
+              }
+              if (typeof value !== "number" && typeof value !== "string") {
+                throw new Error(`${asset.name}${marketName}金额必须是非负数字。`);
+              }
+              const amount = Number(value);
+              if (!Number.isFinite(amount) || amount < 0) {
+                throw new Error(`${asset.name}${marketName}金额必须是非负数字。`);
+              }
+              validated[inputId] = String(amount);
+            }
+          } else {
+            const value = imported[asset.id];
+            if (value === undefined || (typeof value === "string" && value.trim() === "")) {
+              validated[asset.id] = "";
+              continue;
+            }
+            if (typeof value !== "number" && typeof value !== "string") {
+              throw new Error(`${asset.name}金额必须是非负数字。`);
+            }
+            const amount = Number(value);
+            if (!Number.isFinite(amount) || amount < 0) {
+              throw new Error(`${asset.name}金额必须是非负数字。`);
+            }
+            validated[asset.id] = String(amount);
           }
-          if (typeof value !== "number" && typeof value !== "string") {
-            throw new Error(`${asset.name}金额必须是非负数字。`);
-          }
-          const amount = Number(value);
-          if (!Number.isFinite(amount) || amount < 0) {
-            throw new Error(`${asset.name}金额必须是非负数字。`);
-          }
-          validated[asset.id] = String(amount);
         }
 
-        for (const [id, input] of amountInputs) input.value = validated[id];
+        for (const [id, input] of amountInputs) input.value = validated[id] ?? "";
         update();
         setTransferStatus("资产金额已导入并更新计算结果。");
       } catch (error) {
@@ -333,18 +374,37 @@
         const list = document.createElement("div");
         list.className = "asset-list";
         for (const asset of groupAssets) {
+          const amountMarkup = asset.split
+            ? `<div class="split-amounts">
+                <label class="split-field">
+                  <span class="split-label">${asset.split.onExchange}</span>
+                  <span class="amount-wrap">
+                    <span class="currency" aria-hidden="true">¥</span>
+                    <input class="amount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="场内金额" data-asset="${getSplitInputId(asset.id, "onExchange")}" aria-label="${asset.name}${asset.split.onExchange}当前金额">
+                  </span>
+                </label>
+                <label class="split-field">
+                  <span class="split-label">${asset.split.offExchange}</span>
+                  <span class="amount-wrap">
+                    <span class="currency" aria-hidden="true">¥</span>
+                    <input class="amount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="场外金额" data-asset="${getSplitInputId(asset.id, "offExchange")}" aria-label="${asset.name}${asset.split.offExchange}当前金额">
+                  </span>
+                </label>
+              </div>`
+            : `<label class="amount-wrap">
+                <span class="currency" aria-hidden="true">¥</span>
+                <span class="asset-meta" style="position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0,0,0,0)">${asset.name}当前金额</span>
+                <input class="amount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="输入当前金额" data-asset="${asset.id}" aria-label="${asset.name}当前金额">
+              </label>`;
           const row = document.createElement("article");
           row.className = "asset";
           row.innerHTML = `
             <div class="asset-identity">
               <div class="asset-name">${asset.name}</div>
               <span class="asset-meta">目标比例 ${asset.target}%</span>
+              ${asset.split ? '<span class="asset-meta">合计 = 场内 + 场外</span>' : ""}
             </div>
-            <label class="amount-wrap">
-              <span class="currency" aria-hidden="true">¥</span>
-              <span class="asset-meta" style="position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0,0,0,0)">${asset.name}当前金额</span>
-              <input class="amount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="输入当前金额" data-asset="${asset.id}" aria-label="${asset.name}当前金额">
-            </label>
+            ${amountMarkup}
             <div class="allocation" aria-live="polite">
               <div class="allocation-line"><span class="allocation-label">实际比例</span><span class="allocation-value" data-actual="${asset.id}">—</span></div>
               <div class="allocation-details" data-details="${asset.id}">
@@ -358,13 +418,22 @@
                 <button type="button" class="status-button" data-toggle="${asset.id}" aria-expanded="false">查看比例差额</button>
               </div>
             </div>`;
-          const input = row.querySelector("input");
-          input.readOnly = true;
-          if (saved[asset.id] !== undefined && Number.isFinite(Number(saved[asset.id])) && Number(saved[asset.id]) >= 0) {
-            input.value = saved[asset.id];
+          const inputs = row.querySelectorAll("input");
+          for (const input of inputs) {
+            input.readOnly = true;
+            const inputId = input.dataset.asset;
+            let savedValue = saved[inputId];
+            if (asset.split && inputId === getSplitInputId(asset.id, "onExchange")
+              && savedValue === undefined
+              && saved[asset.id] !== undefined) {
+              savedValue = saved[asset.id];
+            }
+            if (savedValue !== undefined && Number.isFinite(Number(savedValue)) && Number(savedValue) >= 0) {
+              input.value = savedValue;
+            }
+            amountInputs.set(inputId, input);
+            input.addEventListener("input", update);
           }
-          amountInputs.set(asset.id, input);
-          input.addEventListener("input", update);
           list.appendChild(row);
         }
         group.appendChild(list);
@@ -418,26 +487,26 @@
     }
 
     function update() {
-      const amounts = Object.fromEntries(assets.map((asset) => {
-        const raw = Number(amountInputs.get(asset.id).value);
-        return [asset.id, Number.isFinite(raw) && raw > 0 ? raw : 0];
+      const amounts = Object.fromEntries([...amountInputs].map(([inputId, input]) => {
+        const raw = Number(input.value);
+        return [inputId, Number.isFinite(raw) && raw > 0 ? raw : 0];
       }));
-      const enteredTotal = Object.values(amounts).reduce((sum, amount) => sum + amount, 0);
+      const enteredTotal = assets.reduce((sum, asset) => sum + getAssetAmount(asset, amounts), 0);
       const baseline = assets.find((asset) => asset.id === baselineAssetId);
-      const baselineAmount = baseline ? amounts[baseline.id] : 0;
+      const baselineAmount = baseline ? getAssetAmount(baseline, amounts) : 0;
       const total = calculationMode === "baseline"
         ? (baselineAmount > 0 ? baselineAmount / (baseline.target / 100) : 0)
         : enteredTotal;
-      const entered = [...amountInputs.values()].filter((input) => input.value.trim() !== "").length;
+      const entered = assets.filter((asset) => getAssetAmount(asset, amounts) > 0).length;
       const excludedSet = new Set(excludedAssets);
       let absoluteDifference = 0;
       const includedAssets = assets.filter((asset) => !excludedSet.has(asset.id));
       const includedTargetTotal = includedAssets.reduce((sum, asset) => sum + asset.target, 0);
-      const excludedCurrentTotal = assets.reduce((sum, asset) => sum + (excludedSet.has(asset.id) ? amounts[asset.id] : 0), 0);
+      const excludedCurrentTotal = assets.reduce((sum, asset) => sum + (excludedSet.has(asset.id) ? getAssetAmount(asset, amounts) : 0), 0);
       const rebalanceTotal = Math.max(total - excludedCurrentTotal, 0);
 
       for (const asset of assets) {
-        const current = amounts[asset.id];
+        const current = getAssetAmount(asset, amounts);
         const isExcluded = excludedSet.has(asset.id);
         let actualRatio = total > 0 ? current / total * 100 : null;
         let ratioDifference = null;
@@ -544,6 +613,9 @@
       document.getElementById("deviation-value").textContent = total > 0 ? `${(absoluteDifference / 2).toFixed(2)}%` : "—";
       try {
         const savedAmounts = Object.fromEntries([...amountInputs].map(([id, input]) => [id, input.value]));
+        for (const asset of assets) {
+          if (asset.split) savedAmounts[asset.id] = String(getAssetAmount(asset, amounts));
+        }
         localStorage.setItem(storageKey, JSON.stringify(savedAmounts));
         localStorage.setItem(calculationStorageKey, JSON.stringify({ mode: calculationMode, baselineAssetId }));
         localStorage.setItem(excludedStorageKey, JSON.stringify(excludedAssets));
