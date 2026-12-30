@@ -40,8 +40,9 @@
     .calculation-settings { display: flex; flex-wrap: wrap; align-items: end; gap: 14px; margin: 0 2px 24px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
     .setting { display: grid; gap: 6px; }
     .setting label { color: var(--muted); font-size: 12px; }
-    .setting select { min-height: 38px; padding: 7px 32px 7px 10px; border: 1px solid #dfe5df; border-radius: 8px; color: var(--ink); background: #fbfcfa; }
-    #baseline-setting[hidden], #exclude-assets-setting[hidden] { display: none; }
+    .setting select, .setting input { min-height: 38px; padding: 7px 10px; border: 1px solid #dfe5df; border-radius: 8px; color: var(--ink); background: #fbfcfa; font-variant-numeric: tabular-nums; }
+    .setting input { width: 140px; }
+    #baseline-setting[hidden], #exclude-assets-setting[hidden], #contribution-setting[hidden] { display: none; }
     .exclude-list { display: flex; flex-wrap: wrap; gap: 10px 14px; margin-top: 4px; }
     .exclude-item { display: inline-flex; align-items: center; gap: 7px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 999px; background: #f3f6f3; color: var(--ink); font-size: 12px; }
     .exclude-item input { accent-color: var(--green); }
@@ -113,7 +114,7 @@
       .summary-card { padding: 16px; }
       .summary-card.total { grid-column: 1 / -1; }
       .calculation-settings { align-items: stretch; flex-direction: column; gap: 12px; margin-bottom: 22px; }
-      .setting select { width: 100%; }
+      .setting select, .setting input { width: 100%; }
       .setting-hint { align-self: auto; line-height: 1.6; }
       .toolbar { flex-wrap: wrap; }
       .toolbar-actions { flex-wrap: wrap; justify-content: flex-end; }
@@ -159,7 +160,12 @@
         <select id="calculation-mode">
           <option value="total">总额计算</option>
           <option value="baseline">基线算法</option>
+          <option value="contribution">新增资金</option>
         </select>
+      </div>
+      <div class="setting" id="contribution-setting" hidden>
+        <label for="contribution-amount">新增资金（只买入，不卖出）</label>
+        <input id="contribution-amount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00">
       </div>
       <div class="setting" id="baseline-setting" hidden>
         <label for="baseline-asset">基线资产（视为已满足目标比例）</label>
@@ -187,16 +193,9 @@
     <p class="note"><strong>计算说明：</strong><span id="calculation-note">目标金额 = 当前组合总额 × 目标比例；建议调整额 = 目标金额 − 当前金额。</span>正数表示建议买入，负数表示建议卖出。建议仅按目标比例计算，不构成投资建议。</p>
   </main>
 
+  <script src="calculator.js"></script>
   <script>
-    const assets = [
-      { id: "sp500", name: "标普500 ETF", target: 40, group: "权益类资产", categoryTarget: 85, split: { onExchange: "场内", offExchange: "场外" } },
-      { id: "nasdaq100", name: "纳斯达克100 ETF", target: 15, group: "权益类资产", categoryTarget: 85, split: { onExchange: "场内", offExchange: "场外" } },
-      { id: "free-cash-flow", name: "中证自由现金流 ETF（南方基金）", target: 10, group: "权益类资产", categoryTarget: 85 },
-      { id: "dax", name: "德国 DAX ETF", target: 10, group: "权益类资产", categoryTarget: 85 },
-      { id: "hang-seng-dividend", name: "恒生红利 ETF", target: 10, group: "权益类资产", categoryTarget: 85 },
-      { id: "gold", name: "黄金 ETF", target: 10, group: "避险资产", categoryTarget: 10 },
-      { id: "cash", name: "货币基金 / 现金理财", target: 5, group: "流动性备付金", categoryTarget: 5 },
-    ];
+    const { ASSETS: assets, getSplitInputId, getAssetAmount, toAmount, computeAllocation } = window.PortfolioCalculator;
     const formatter = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const storageKey = "slow-money-allocation-amounts";
     const calculationStorageKey = "slow-money-allocation-calculation";
@@ -214,14 +213,16 @@
       try {
         const saved = JSON.parse(localStorage.getItem(calculationStorageKey) || "{}");
         const settings = saved && typeof saved === "object" ? saved : {};
+        const contribution = Number(settings.contribution);
         return {
-          mode: settings.mode === "baseline" ? "baseline" : "total",
+          mode: settings.mode === "baseline" || settings.mode === "contribution" ? settings.mode : "total",
           baselineAssetId: assets.some((asset) => asset.id === settings.baselineAssetId)
             ? settings.baselineAssetId
             : assets[0].id,
+          contribution: Number.isFinite(contribution) && contribution > 0 ? String(contribution) : "",
         };
       } catch {
-        return { mode: "total", baselineAssetId: assets[0].id };
+        return { mode: "total", baselineAssetId: assets[0].id, contribution: "" };
       }
     }
 
@@ -238,16 +239,6 @@
 
     function formatMoney(value) {
       return `¥${formatter.format(value)}`;
-    }
-
-    function getSplitInputId(assetId, market) {
-      return `${assetId}-${market}`;
-    }
-
-    function getAssetAmount(asset, amounts) {
-      if (!asset.split) return amounts[asset.id] || 0;
-      return (amounts[getSplitInputId(asset.id, "onExchange")] || 0)
-        + (amounts[getSplitInputId(asset.id, "offExchange")] || 0);
     }
 
     function readSavedAmounts() {
@@ -296,43 +287,24 @@
 
         const validated = {};
         for (const asset of assets) {
-          if (asset.split) {
-            const onExchangeId = getSplitInputId(asset.id, "onExchange");
-            const offExchangeId = getSplitInputId(asset.id, "offExchange");
-            const hasSplitValues = imported[onExchangeId] !== undefined || imported[offExchangeId] !== undefined;
-            const values = hasSplitValues
-              ? [[onExchangeId, asset.split.onExchange], [offExchangeId, asset.split.offExchange]]
-              : [[onExchangeId, asset.split.onExchange], [offExchangeId, asset.split.offExchange]];
+          const fields = asset.split
+            ? [[getSplitInputId(asset.id, "onExchange"), asset.split.onExchange], [getSplitInputId(asset.id, "offExchange"), asset.split.offExchange]]
+            : [[asset.id, ""]];
+          const hasSplitValues = asset.split
+            && (imported[fields[0][0]] !== undefined || imported[fields[1][0]] !== undefined);
 
-            for (const [inputId, marketName] of values) {
-              let value = hasSplitValues ? imported[inputId] : (inputId === onExchangeId ? imported[asset.id] : undefined);
-              if (value === undefined || (typeof value === "string" && value.trim() === "")) {
-                validated[inputId] = "";
-                continue;
-              }
-              if (typeof value !== "number" && typeof value !== "string") {
-                throw new Error(`${asset.name}${marketName}金额必须是非负数字。`);
-              }
-              const amount = Number(value);
-              if (!Number.isFinite(amount) || amount < 0) {
-                throw new Error(`${asset.name}${marketName}金额必须是非负数字。`);
-              }
-              validated[inputId] = String(amount);
-            }
-          } else {
-            const value = imported[asset.id];
+          for (const [index, [inputId, marketName]] of fields.entries()) {
+            const isLegacyOnExchange = Boolean(asset.split) && !hasSplitValues && index === 0;
+            const value = isLegacyOnExchange ? imported[asset.id] : imported[inputId];
             if (value === undefined || (typeof value === "string" && value.trim() === "")) {
-              validated[asset.id] = "";
+              validated[inputId] = "";
               continue;
             }
-            if (typeof value !== "number" && typeof value !== "string") {
-              throw new Error(`${asset.name}金额必须是非负数字。`);
-            }
+            const message = `${asset.name}${marketName}金额必须是非负数字。`;
+            if (typeof value !== "number" && typeof value !== "string") throw new Error(message);
             const amount = Number(value);
-            if (!Number.isFinite(amount) || amount < 0) {
-              throw new Error(`${asset.name}金额必须是非负数字。`);
-            }
-            validated[asset.id] = String(amount);
+            if (!Number.isFinite(amount) || amount < 0) throw new Error(message);
+            validated[inputId] = String(amount);
           }
         }
 
@@ -406,11 +378,11 @@
             </div>
             ${amountMarkup}
             <div class="allocation" aria-live="polite">
-              <div class="allocation-line"><span class="allocation-label">实际比例</span><span class="allocation-value" data-actual="${asset.id}">—</span></div>
+              <div class="allocation-line"><span class="allocation-label" data-actual-label="${asset.id}">实际比例</span><span class="allocation-value" data-actual="${asset.id}">—</span></div>
               <div class="allocation-details" data-details="${asset.id}">
                 <div class="allocation-line"><span class="allocation-label">比例差（目标 − 实际）</span><span class="allocation-value" data-difference="${asset.id}">—</span></div>
                 <div class="bar" aria-hidden="true"><div class="bar-fill" data-bar="${asset.id}" style="width:0%"></div></div>
-                <div class="adjustment"><span class="allocation-label">建议调整额</span><span class="adjustment-value balanced" data-adjustment="${asset.id}">—</span></div>
+                <div class="adjustment"><span class="allocation-label" data-adjustment-label="${asset.id}">建议调整额</span><span class="adjustment-value balanced" data-adjustment="${asset.id}">—</span></div>
               </div>
               <div class="allocation-status status-ok" data-status="${asset.id}">
                 <span class="status-mark" data-status-mark="${asset.id}">✓</span>
@@ -471,69 +443,46 @@
 
     function updateCalculationSettings() {
       const isBaselineMode = calculationMode === "baseline";
+      const isContributionMode = calculationMode === "contribution";
       document.getElementById("baseline-setting").hidden = !isBaselineMode;
+      document.getElementById("contribution-setting").hidden = !isContributionMode;
       document.getElementById("exclude-assets-setting").hidden = isBaselineMode;
-      document.getElementById("total-value").previousElementSibling.textContent = isBaselineMode ? "推算组合总额" : "当前组合总额";
+      document.getElementById("total-value").previousElementSibling.textContent = isBaselineMode
+        ? "推算组合总额"
+        : isContributionMode
+          ? "投入后组合总额"
+          : "当前组合总额";
       document.getElementById("calculation-hint").textContent = isBaselineMode
         ? "所选基线资产视为已满足目标比例，按其金额推算组合总额。"
-        : excludedAssets.length > 0
-          ? "已排除资产不参与调整，仅对其余资产再平衡；组合总额保持不变。"
-          : "按所有资产金额之和计算组合总额。";
+        : isContributionMode
+          ? `新增资金按各资产缺口比例分配，只买入低配资产，超配资产不卖出${excludedAssets.length > 0 ? "；已排除的资产同样跳过" : ""}。`
+          : excludedAssets.length > 0
+            ? "已排除资产不参与调整，仅对其余资产再平衡；组合总额保持不变。"
+            : "按所有资产金额之和计算组合总额。";
       document.getElementById("calculation-note").textContent = isBaselineMode
         ? "推算组合总额 = 基线资产金额 ÷ 基线资产目标比例；目标金额 = 推算组合总额 × 目标比例；建议调整额 = 目标金额 − 当前金额。"
-        : excludedAssets.length > 0
-          ? "目标金额 = （当前组合总额 − 已排除资产金额）× 目标比例 ÷ 其余资产目标比例合计；建议调整额 = 目标金额 − 当前金额。"
-          : "目标金额 = 当前组合总额 × 目标比例；建议调整额 = 目标金额 − 当前金额。";
+        : isContributionMode
+          ? "投入后组合总额 = 当前组合总额 + 新增资金；目标金额 = （投入后组合总额 − 已排除资产金额）× 目标比例 ÷ 其余资产目标比例合计；建议买入额 = 新增资金 × 该资产缺口 ÷ 所有缺口合计。"
+          : excludedAssets.length > 0
+            ? "目标金额 = （当前组合总额 − 已排除资产金额）× 目标比例 ÷ 其余资产目标比例合计；建议调整额 = 目标金额 − 当前金额。"
+            : "目标金额 = 当前组合总额 × 目标比例；建议调整额 = 目标金额 − 当前金额。";
     }
 
     function update() {
-      const amounts = Object.fromEntries([...amountInputs].map(([inputId, input]) => {
-        const raw = Number(input.value);
-        return [inputId, Number.isFinite(raw) && raw > 0 ? raw : 0];
-      }));
-      const enteredTotal = assets.reduce((sum, asset) => sum + getAssetAmount(asset, amounts), 0);
-      const baseline = assets.find((asset) => asset.id === baselineAssetId);
-      const baselineAmount = baseline ? getAssetAmount(baseline, amounts) : 0;
-      const total = calculationMode === "baseline"
-        ? (baselineAmount > 0 ? baselineAmount / (baseline.target / 100) : 0)
-        : enteredTotal;
-      const entered = assets.filter((asset) => getAssetAmount(asset, amounts) > 0).length;
-      const excludedSet = new Set(excludedAssets);
-      let absoluteDifference = 0;
-      const includedAssets = assets.filter((asset) => !excludedSet.has(asset.id));
-      const includedTargetTotal = includedAssets.reduce((sum, asset) => sum + asset.target, 0);
-      const excludedCurrentTotal = assets.reduce((sum, asset) => sum + (excludedSet.has(asset.id) ? getAssetAmount(asset, amounts) : 0), 0);
-      const rebalanceTotal = Math.max(total - excludedCurrentTotal, 0);
+      const amounts = Object.fromEntries([...amountInputs].map(([inputId, input]) => [inputId, toAmount(input.value)]));
+      const contributionInput = document.getElementById("contribution-amount");
+      const contribution = toAmount(contributionInput.value);
+      const result = computeAllocation(assets, amounts, {
+        mode: calculationMode,
+        baselineAssetId,
+        excludedAssets,
+        contribution,
+      });
+      const byId = Object.fromEntries(result.assets.map((asset) => [asset.id, asset]));
+      const isContributionMode = result.mode === "contribution";
 
       for (const asset of assets) {
-        const current = getAssetAmount(asset, amounts);
-        const isExcluded = excludedSet.has(asset.id);
-        let actualRatio = total > 0 ? current / total * 100 : null;
-        let ratioDifference = null;
-        let adjustment = null;
-        let targetRatio = null;
-
-        if (isExcluded) {
-          actualRatio = total > 0 ? current / total * 100 : null;
-          ratioDifference = null;
-          adjustment = null;
-        } else if (calculationMode === "baseline") {
-          actualRatio = total > 0 ? current / total * 100 : null;
-          ratioDifference = actualRatio === null ? null : asset.target - actualRatio;
-          adjustment = total > 0 ? total * asset.target / 100 - current : null;
-        } else if (includedTargetTotal > 0 && rebalanceTotal > 0) {
-          targetRatio = (rebalanceTotal * asset.target / includedTargetTotal) / total * 100;
-          actualRatio = total > 0 ? current / total * 100 : null;
-          ratioDifference = actualRatio === null || targetRatio === null ? null : targetRatio - actualRatio;
-          adjustment = total > 0 ? (rebalanceTotal * asset.target / includedTargetTotal) - current : null;
-        } else {
-          actualRatio = total > 0 ? current / total * 100 : null;
-          ratioDifference = actualRatio === null ? null : asset.target - actualRatio;
-          adjustment = total > 0 ? total * asset.target / 100 - current : null;
-        }
-
-        if (ratioDifference !== null) absoluteDifference += Math.abs(ratioDifference);
-
+        const { finalAmount: _final, current, actualRatio, ratioDifference, adjustment, excluded: isExcluded } = byId[asset.id];
         const differenceElement = document.querySelector(`[data-difference="${asset.id}"]`);
         const adjustmentElement = document.querySelector(`[data-adjustment="${asset.id}"]`);
         const detailsElement = document.querySelector(`[data-details="${asset.id}"]`);
@@ -542,6 +491,8 @@
         const statusMarkElement = document.querySelector(`[data-status-mark="${asset.id}"]`);
         const toggleButton = document.querySelector(`[data-toggle="${asset.id}"]`);
 
+        document.querySelector(`[data-actual-label="${asset.id}"]`).textContent = isContributionMode ? "投入后比例" : "实际比例";
+        document.querySelector(`[data-adjustment-label="${asset.id}"]`).textContent = isContributionMode ? "建议买入额" : "建议调整额";
         differenceElement.textContent = ratioDifference === null ? "—" : `${ratioDifference > 0 ? "+" : ""}${ratioDifference.toFixed(2)} 个百分点`;
         document.querySelector(`[data-actual="${asset.id}"]`).textContent = actualRatio === null ? "—" : `${actualRatio.toFixed(2)}%`;
         document.querySelector(`[data-bar="${asset.id}"]`).style.width = `${Math.min(actualRatio || 0, 100)}%`;
@@ -561,7 +512,7 @@
           adjustmentElement.textContent = "—";
           adjustmentElement.className = "adjustment-value balanced";
         } else if (Math.abs(adjustment) < 0.005) {
-          adjustmentElement.textContent = "无需调整";
+          adjustmentElement.textContent = isContributionMode ? "无需买入" : "无需调整";
           adjustmentElement.className = "adjustment-value balanced";
         } else {
           adjustmentElement.textContent = `${adjustment > 0 ? "买入 " : "卖出 "}${formatMoney(Math.abs(adjustment))}`;
@@ -579,7 +530,13 @@
         }
         detailVisibility.set(asset.id, detailVisible);
 
-        if (isLowDeviation) {
+        if (isContributionMode && ratioDifference !== null && ratioDifference < 0 && adjustment === 0) {
+          detailsElement.hidden = false;
+          statusElement.className = "allocation-status status-warn";
+          statusMarkElement.textContent = "!";
+          statusTextElement.textContent = "高于目标，本次不买入，继续持有";
+          toggleButton.hidden = true;
+        } else if (isLowDeviation) {
           detailsElement.hidden = !detailVisible;
           statusElement.className = "allocation-status status-ok";
           statusMarkElement.textContent = "✓";
@@ -608,21 +565,25 @@
         }
       }
 
-      document.getElementById("total-value").textContent = formatMoney(total);
-      document.getElementById("asset-count").textContent = `${entered} / ${assets.length}`;
-      document.getElementById("deviation-value").textContent = total > 0 ? `${(absoluteDifference / 2).toFixed(2)}%` : "—";
+      document.getElementById("total-value").textContent = formatMoney(result.total);
+      document.getElementById("asset-count").textContent = `${result.enteredCount} / ${assets.length}`;
+      document.getElementById("deviation-value").textContent = result.deviation !== null ? `${result.deviation.toFixed(2)}%` : "—";
       try {
         const savedAmounts = Object.fromEntries([...amountInputs].map(([id, input]) => [id, input.value]));
         for (const asset of assets) {
           if (asset.split) savedAmounts[asset.id] = String(getAssetAmount(asset, amounts));
         }
         localStorage.setItem(storageKey, JSON.stringify(savedAmounts));
-        localStorage.setItem(calculationStorageKey, JSON.stringify({ mode: calculationMode, baselineAssetId }));
+        localStorage.setItem(calculationStorageKey, JSON.stringify({ mode: calculationMode, baselineAssetId, contribution }));
         localStorage.setItem(excludedStorageKey, JSON.stringify(excludedAssets));
       } catch {
         // Storage may be unavailable; calculations remain functional for this page view.
       }
     }
+
+    const contributionInput = document.getElementById("contribution-amount");
+    contributionInput.value = savedCalculation.contribution;
+    contributionInput.addEventListener("input", update);
 
     renderAssets();
     document.addEventListener("click", (event) => {

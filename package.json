@@ -1,0 +1,7 @@
+{
+  "name": "slow-money-pro",
+  "private": true,
+  "scripts": {
+    "test": "node --test"
+  }
+}
